@@ -351,7 +351,8 @@ class TestMetaLSQModelConstructor:
 
     def test_build_model_values(self):
         constructor = self._constructor(use_gradients=False)
-        data = _bowl_data()
+        data = _bowl_data(grads=False)
+        assert not any("_grad_" in c for c in data.columns)
         model = constructor.build_model(["x1", "x2"], ["y1", "c1"], data, self.bounds)
         assert len(model.models) == 2
         assert all(isinstance(m, MetaLSQModel) for m in model.models)
