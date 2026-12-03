@@ -1638,6 +1638,41 @@ class TestHTTPGeneratorSync:
         with pytest.warns(UserWarning, match="remote generator server: Cuda requested"):
             generator.generate(1)
 
+    def test_other_sessions_warnings_stay_out_of_the_response(
+        self, in_process_app, monkeypatch
+    ):
+        """The server shares one process between users. A warning raised by
+        another session's request while this session is being built must not
+        be returned to this client."""
+        import threading
+
+        server, wrap = in_process_app
+
+        class WarnsElsewhere(RandomGenerator):
+            @classmethod
+            def model_validate(cls, *args, **kwargs):
+                # stands in for another user's model fit running concurrently
+                other = threading.Thread(
+                    target=warnings.warn, args=("another session's warning",)
+                )
+                other.start()
+                other.join()
+                return super().model_validate(*args, **kwargs)
+
+        real_lookup = server.get_generator_dynamic
+        monkeypatch.setattr(
+            server,
+            "get_generator_dynamic",
+            lambda name: WarnsElsewhere if name == "random" else real_lookup(name),
+        )
+        generator = wrap(RandomGenerator(vocs=RANDOM_VOCS))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            generator.generate(1)
+        assert not [w for w in caught if "remote generator server" in str(w.message)], (
+            "a warning from another session was forwarded to this client"
+        )
+
     def test_pull_without_model_is_not_a_full_pull(self, in_process_app):
         from xopt.generators.bayesian.upper_confidence_bound import (
             UpperConfidenceBoundGenerator,

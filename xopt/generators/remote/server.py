@@ -12,7 +12,6 @@ import secrets
 import threading
 import time
 import uuid
-import warnings
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Iterator
@@ -64,8 +63,9 @@ class CreateSessionRequest(BaseModel):
 
 class SessionResponse(BaseModel):
     session_id: str
-    # warnings raised while constructing the generator, e.g. CUDA requested on
-    # a CPU-only server; the client re-raises them so the user sees them
+    # notices for the client about how the server will run this generator,
+    # e.g. use_cuda=True on a CPU-only server; the client re-raises them as
+    # UserWarning
     warnings: list[str] = []
 
 
@@ -148,11 +148,6 @@ router = APIRouter(dependencies=[Depends(_require_auth)])
 
 app = FastAPI(title="Xopt HTTPGenerator reference server", lifespan=_lifespan)
 
-# warnings.catch_warnings() is process-global, and sync endpoints run in a
-# thread pool; without this, two concurrent constructions would record each
-# other's warnings
-_warnings_lock = threading.Lock()
-
 
 def _max_sessions() -> int:
     raw = os.environ.get(MAX_SESSIONS_ENV_VAR)
@@ -220,7 +215,12 @@ def _build_generator(
     generator_name: str, state: dict[str, Any]
 ) -> tuple[Generator, list[str]]:
     """Construct a generator of the registered class from its state, returning
-    the warnings raised on the way (e.g. CUDA requested on a CPU-only host)."""
+    notices for the client (e.g. CUDA requested on a CPU-only host).
+
+    Warnings raised during construction go to the server log, not to the
+    client. Recording them with `warnings.catch_warnings()` would also record
+    warnings from other sessions' requests, since the warnings state is
+    process-wide and requests run concurrently in a thread pool."""
     # a remote wrapper running here would make this server send requests, with
     # a caller-chosen URL and token, to hosts only it can reach
     if generator_name in all_generator_names["remote"]:
@@ -237,15 +237,13 @@ def _build_generator(
         )
 
     try:
-        with _warnings_lock, warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            generator = generator_class.model_validate(state)
+        generator = generator_class.model_validate(state)
     except Exception as exc:
         logger.exception("failed to construct remote generator")
         raise HTTPException(
             status_code=400, detail=f"failed to construct generator: {exc}"
         )
-    messages = [str(w.message) for w in caught]
+    messages: list[str] = []
     # BO generators only warn about this when they first train, which the
     # client never sees; say it now, while the client is listening
     if getattr(generator, "use_cuda", False):
@@ -260,9 +258,9 @@ def _build_generator(
 
 @router.post("/sessions", response_model=SessionResponse)
 def create_session(request: CreateSessionRequest) -> SessionResponse:
-    generator, caught = _build_generator(request.generator_name, request.state)
+    generator, notices = _build_generator(request.generator_name, request.state)
     session_id = _register_session(generator, request.generator_name)
-    return SessionResponse(session_id=session_id, warnings=caught)
+    return SessionResponse(session_id=session_id, warnings=notices)
 
 
 @router.get("/sessions", response_model=SessionListResponse)
@@ -333,12 +331,12 @@ def replace_state(session_id: str, request: ReplaceStateRequest) -> SessionRespo
             raise HTTPException(
                 status_code=404, detail=f"unknown session {session_id!r}"
             )
-        generator, caught = _build_generator(session.generator_name, request.state)
+        generator, notices = _build_generator(session.generator_name, request.state)
         generator.data = session.generator.data
         _finalize_quietly(session.generator)
         session.generator = generator
         session.last_used_at = time.time()
-    return SessionResponse(session_id=session_id, warnings=caught)
+    return SessionResponse(session_id=session_id, warnings=notices)
 
 
 def state_json(generator: Generator, include_model: bool = True) -> str:
