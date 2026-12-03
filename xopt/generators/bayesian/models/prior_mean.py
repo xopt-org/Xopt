@@ -2,6 +2,7 @@ import torch
 from botorch.models.transforms.input import InputTransform
 from botorch.models.transforms.outcome import OutcomeTransform
 from gpytorch.means import Mean
+from gpytorch.priors import NormalPrior, Prior
 from typing import List, Dict
 
 
@@ -140,3 +141,101 @@ class CustomMean(Mean):
         self.set_transformer_states(transformer_states)
 
         return y
+
+
+class LearnableAffineMean(Mean):
+    """Wrap a scalar model with learnable affine input and output transforms.
+
+    Computes ``output_scale * model(input_scale * x + input_offset) +
+    output_offset`` in the model's original (unnormalized) coordinates.
+    Input parameters have shape ``input_dim`` and are shared across batches;
+    output parameters are scalars. Scales are unconstrained, so negative scales
+    (reflections) are allowed.
+
+    Parameters
+    ----------
+    model : torch.nn.Module
+        Differentiable model mapping ``... x n x input_dim`` to ``... x n``
+        or ``... x n x 1``. The wrapper returns ``... x n``.
+    input_dim : int
+        Number of input variables, in the order supplied to the model.
+    input_scale_prior, output_scale_prior : Prior, optional
+        Priors on the scales. Each defaults to ``NormalPrior(1.0, 0.1)``. Note
+        that the scale factors are unitless.
+    input_offset_prior, output_offset_prior : Prior, optional
+        Priors on the offsets. Each defaults to ``NormalPrior(0.0, 1.0)``.
+        Input priors may have per-dimension parameters. Offset prior widths
+        should be chosen in the original input/output units.
+    fixed_model : bool, optional
+        Freeze the underlying model's parameters (default True), while retaining
+        gradients through its inputs. False leaves its gradient flags unchanged.
+        Affine parameters always start trainable at the identity transform.
+
+    Notes
+    -----
+    Pass this wrapper via ``StandardModelConstructor.mean_modules`` and include
+    its output name in ``trainable_mean_keys`` to fit the affine parameters
+    alongside GP hyperparameters. Otherwise the constructor freezes the entire
+    mean. Registered priors contribute to the GP marginal log likelihood.
+
+    To specify independent input-offset priors for each dimension, pass vectors
+    of means and standard deviations in model input order (``vocs.variable_names``
+    when using the Xopt model constructor). For example, for two inputs::
+
+        input_offset_prior = NormalPrior(
+            loc=torch.tensor([0.0, 0.0]),
+            scale=torch.tensor([0.1, 1.0]),
+        )
+
+    Pass this prior as ``input_offset_prior`` when constructing the wrapper.
+    Both offsets are centered at zero, with standard deviations of 0.1 and 1.0
+    in their respective original input units, not normalized GP units.
+    """
+
+    def __init__(
+        self,
+        model: torch.nn.Module,
+        input_dim: int,
+        input_scale_prior: Prior | None = None,
+        input_offset_prior: Prior | None = None,
+        output_scale_prior: Prior | None = None,
+        output_offset_prior: Prior | None = None,
+        fixed_model: bool = True,
+    ):
+        super().__init__()
+        if not isinstance(input_dim, int) or input_dim < 1:
+            raise ValueError("input_dim must be a positive integer")
+
+        self.model = model
+        if fixed_model:
+            self.model.eval()
+            self.model.requires_grad_(False)
+
+        self.input_scale = torch.nn.Parameter(torch.ones(input_dim))
+        self.input_offset = torch.nn.Parameter(torch.zeros(input_dim))
+        self.output_scale = torch.nn.Parameter(torch.tensor(1.0))
+        self.output_offset = torch.nn.Parameter(torch.tensor(0.0))
+
+        for name, prior, loc, scale in (
+            ("input_scale", input_scale_prior, 1.0, 0.1),
+            ("input_offset", input_offset_prior, 0.0, 1.0),
+            ("output_scale", output_scale_prior, 1.0, 0.1),
+            ("output_offset", output_offset_prior, 0.0, 1.0),
+        ):
+            self.register_prior(
+                f"{name}_prior",
+                NormalPrior(loc, scale) if prior is None else prior,
+                name,
+            )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if x.shape[-1] != self.input_scale.numel():
+            raise ValueError("The last input dimension must match input_dim")
+        y = self.model(self.input_scale * x + self.input_offset)
+        if y.shape == x.shape[:-1] + (1,):
+            y = y.squeeze(-1)
+        if y.shape != x.shape[:-1]:
+            raise ValueError(
+                "The wrapped model must return shape ... x n or ... x n x 1"
+            )
+        return self.output_scale * y + self.output_offset
