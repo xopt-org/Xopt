@@ -68,6 +68,22 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _remove_subprocess_log(log_path):
+    """Remove a closed subprocess log, allowing transient file locks."""
+    deadline = time.monotonic() + 5.0
+
+    while True:
+        try:
+            os.unlink(log_path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
 @contextmanager
 def _uvicorn_subprocess(*, auth_token=None):
     """Start an isolated Python interpreter and reliably stop it afterward.
@@ -99,57 +115,107 @@ def _uvicorn_subprocess(*, auth_token=None):
     # File redirection also prevents unread subprocess pipes
     # from blocking the server.
     startup_succeeded = False
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        prefix="xopt-uvicorn-",
-        suffix=".log",
-        encoding="utf-8",
-        delete=False,
-    ) as log_file:
-        log_path = log_file.name
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            prefix="xopt-uvicorn-",
+            suffix=".log",
+            encoding="utf-8",
+            delete=False,
+        ) as log_file:
+            log_path = log_file.name
 
-        process = subprocess.Popen(
-            command,
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-        try:
-            # Wait for a real HTTP response, not merely an open socket.
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    with open(
-                        log_path, encoding="utf-8", errors="replace"
-                    ) as error_file:
-                        error = error_file.read()
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+            try:
+                # Wait for a real HTTP response, not merely an open socket.
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        with open(
+                            log_path, encoding="utf-8", errors="replace"
+                        ) as error_file:
+                            error = error_file.read()
+                        raise RuntimeError(
+                            f"Uvicorn exited during startup. Log: {log_path}\n{error}"
+                        )
+                    try:
+                        response = requests.get(url + "/openapi.json", timeout=0.3)
+                        response.raise_for_status()
+                        break
+                    except (requests.RequestException, OSError):
+                        time.sleep(0.1)
+                else:
                     raise RuntimeError(
-                        f"Uvicorn exited during startup. Log: {log_path}\n{error}"
+                        f"Uvicorn did not become ready at {url}. Log: {log_path}"
                     )
-                try:
-                    response = requests.get(url + "/openapi.json", timeout=0.3)
-                    response.raise_for_status()
-                    break
-                except (requests.RequestException, OSError):
-                    time.sleep(0.1)
-            else:
-                raise RuntimeError(
-                    f"Uvicorn did not become ready at {url}. Log: {log_path}"
-                )
-            startup_succeeded = True
-            yield url
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-            if startup_succeeded:
-                log_file.close()
-                os.unlink(log_path)
+                startup_succeeded = True
+                yield url
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+    finally:
+        if startup_succeeded:
+            _remove_subprocess_log(log_path)
+
+
+def test_subprocess_log_cleanup(tmp_path):
+    log_path = tmp_path / "server.log"
+    log_path.write_text("server output")
+
+    _remove_subprocess_log(log_path)
+
+    assert not log_path.exists()
+
+
+def test_subprocess_log_cleanup_retries(tmp_path, monkeypatch):
+    log_path = tmp_path / "server.log"
+    log_path.write_text("server output")
+
+    real_unlink = os.unlink
+    attempts = []
+
+    def transient_unlink(path):
+        attempts.append(path)
+        if len(attempts) <= 2:
+            raise PermissionError("Simulated temporary file lock")
+        real_unlink(path)
+
+    monkeypatch.setattr(os, "unlink", transient_unlink)
+
+    _remove_subprocess_log(log_path)
+
+    assert len(attempts) == 3
+    assert not log_path.exists()
+
+
+def test_subprocess_log_cleanup_persistent_lock(tmp_path, monkeypatch):
+    log_path = tmp_path / "server.log"
+    log_path.write_text("server output")
+
+    def locked_unlink(path):
+        raise PermissionError("Simulated persistent file lock")
+
+    timestamps = iter([0.0, 6.0])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", locked_unlink)
+        patch.setattr(time, "monotonic", lambda: next(timestamps))
+
+        with pytest.raises(PermissionError):
+            _remove_subprocess_log(log_path)
+
+    assert log_path.exists()
 
 
 SERVER_TOKEN = "module-test-token"
