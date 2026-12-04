@@ -135,19 +135,6 @@ def test_concurrent_local_bayesian(mode):
         expected = "cuda" if use_cuda else "cpu"
         assert devices == {expected}
 
-        print(
-            f"Xopt {index + 1}: "
-            f"algorithm={algorithm.upper()}, "
-            f"device={expected}, "
-            f"observations={X.n_data}, PASS"
-        )
-
-    print(f"\nExecution mode: {mode}")
-    print(f"PyTorch: {torch.__version__}")
-    print(f"Intra-op threads: {torch.get_num_threads()}")
-    print(f"Inter-op threads: {torch.get_num_interop_threads()}")
-    print(f"CUDA initialized before: {torch.cuda.is_initialized()}")
-
     cuda_was_initialized = torch.cuda.is_initialized()
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -158,7 +145,3 @@ def test_concurrent_local_bayesian(mode):
 
     if mode == "cpu" and not cuda_was_initialized:
         assert not torch.cuda.is_initialized()
-
-    print(f"CUDA initialized after: {torch.cuda.is_initialized()}")
-    print(f"Total observations: {workers * (4 + steps)}")
-    print("ALL SIX XOPT APPLICATIONS PASSED")
