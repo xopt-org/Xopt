@@ -64,7 +64,7 @@ from xopt.generators.bayesian.utils import (
 )
 from xopt.generators.bayesian.visualize import visualize_generator_model
 from xopt.numerical_optimizer import GridOptimizer, LBFGSOptimizer, NumericalOptimizer
-from xopt.pydantic import decode_torch_module
+from xopt.pydantic import decode_torch_module, load_torch_module
 from xopt.vocs import (
     ContextualVariable,
     convert_numpy_to_inputs,
@@ -258,7 +258,7 @@ class BayesianGenerator(Generator, ABC):
             if value.startswith("base64:"):
                 value = decode_torch_module(value)
             elif os.path.exists(value):
-                value = torch.load(value, weights_only=False)
+                value = load_torch_module(value)
             else:
                 raise XoptError(f"cannot load torch module from {value}")
         return value
@@ -534,12 +534,24 @@ class BayesianGenerator(Generator, ABC):
         # get input bounds
         variable_bounds = self.get_model_input_bounds(data)
 
+        # Resolve the effective device using the existing Xopt policy.
+        tkwargs = self.tkwargs
+
+        # Protect concurrent first-use CUDA linear algebra initialization
+        # against PyTorch issue #90613. CPU workloads skip this operation.
+        # The initialization lock is released before model fitting begins.
+        from xopt.generators.bayesian.cuda_utils import (
+            ensure_cuda_linalg_initialized,
+        )
+
+        ensure_cuda_linalg_initialized(tkwargs["device"])
+
         _model = self.gp_constructor.build_model(
             self.model_input_names,
             self.model_output_names,
             data,
             variable_bounds,
-            **self.tkwargs,
+            **tkwargs,
         )
 
         if update_internal:
