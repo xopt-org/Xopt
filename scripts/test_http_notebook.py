@@ -16,10 +16,6 @@ from pathlib import Path
 
 NOTEBOOKS = {
     "http_generator_ucb.ipynb": "xopt.generators.remote.server:app",
-    "http_generator_bax.ipynb": "xopt.generators.remote.server:app",
-    "http_generator_custom_model.ipynb": (
-        "xopt.generators.remote.cloudpickle_server:app"
-    ),
 }
 
 
@@ -53,6 +49,11 @@ def main():
         choices=("python", "uv"),
         default="python",
     )
+    parser.add_argument(
+        "--inplace",
+        action="store_true",
+        help="write the executed notebook back to its own path",
+    )
     args = parser.parse_args()
 
     notebook = Path(args.notebook)
@@ -65,20 +66,11 @@ def main():
     url = f"http://127.0.0.1:{port}"
 
     env = os.environ.copy()
-    env["SMOKE_TEST"] = "True"
     env["XOPT_HTTP_URL"] = url
-    env["XOPT_REMOTE_URL"] = url
-    # both servers refuse to start without a token
-    token = secrets.token_urlsafe(32)
-    env["XOPT_HTTP_GENERATOR_TOKEN"] = token
+    # the server refuses to start without a token
+    env["XOPT_HTTP_GENERATOR_TOKEN"] = secrets.token_urlsafe(32)
 
     with tempfile.TemporaryDirectory(prefix="xopt-notebook-") as tmp:
-        if notebook.name == "http_generator_custom_model.ipynb":
-            token_file = Path(tmp) / "token"
-            token_file.write_text(token)
-            token_file.chmod(0o600)
-            env["XOPT_TOKEN_FILE"] = str(token_file)
-
         if args.runner == "uv":
             server_command = [
                 "uv",
@@ -128,12 +120,13 @@ def main():
                     "notebook",
                     "--execute",
                     str(notebook),
-                    "--output",
-                    notebook.name,
-                    "--output-dir",
-                    tmp,
                     "--ExecutePreprocessor.timeout=600",
                 ]
+                notebook_command += (
+                    ["--inplace"]
+                    if args.inplace
+                    else ["--output", notebook.name, "--output-dir", tmp]
+                )
 
                 print(f"Executing {notebook}", flush=True)
                 result = subprocess.run(notebook_command, env=env)

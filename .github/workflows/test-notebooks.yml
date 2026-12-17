@@ -87,9 +87,7 @@ jobs:
               while [ "$RETRY_COUNT" -lt "$MAX_RETRIES" ]; do
                   LAST_LOG_FILE="/tmp/nbconvert_${FILE_HASH}_${RETRY_COUNT}.log"
 
-                  if [[ "$file" == *"/remote_generator/http_generator_ucb.ipynb" ||
-                        "$file" == *"/remote_generator/http_generator_bax.ipynb" ||
-                        "$file" == *"/remote_generator/http_generator_custom_model.ipynb" ]]; then
+                  if [[ "$file" == *"/remote_generator/http_generator_ucb.ipynb" ]]; then
                       uv run python scripts/test_http_notebook.py "$file" --runner uv \
                           >"$LAST_LOG_FILE" 2>&1
                   else

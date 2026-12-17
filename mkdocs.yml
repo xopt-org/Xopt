@@ -72,8 +72,6 @@ nav:
         - Remote Generators:
             - User Guide: examples/remote_generator/http_generator_guide.md
             - UCB via HTTP: examples/remote_generator/http_generator_ucb.ipynb
-            - BAX via HTTP: examples/remote_generator/http_generator_bax.ipynb
-            - Custom model via HTTP: examples/remote_generator/http_generator_custom_model.ipynb
         - Developer:
             - Benchmarking & Profiling: examples/developer/benchmarking.md
 

@@ -118,7 +118,7 @@ def _raise_for_response(path: str, response: requests.Response) -> None:
 
 def _reject_unsupported(generator: Generator) -> None:
     """Refuse generators whose state would be silently altered by the trip to
-    the server. See the user guide, "Limitations and next steps"."""
+    the server. See the user guide, "Supported generators"."""
     if isinstance(generator, StateOwner):
         raise ValueError(
             f"{type(generator).__name__} cannot run remotely yet: reloading a dump "
