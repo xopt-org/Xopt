@@ -25,6 +25,8 @@ dependencies = [
   "pydantic>=2.12",
   "pyyaml",
   "botorch>=0.17.0",
+  # Remove once linear-operator no longer uses torch.jit.script at import time.
+  "torch<2.16",
   "scipy>=1.10.1",
   "pandas",
   "ipywidgets",
