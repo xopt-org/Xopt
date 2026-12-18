@@ -9,6 +9,7 @@ dependencies:
   - pydantic>=2.3
   - pyyaml
   - botorch>=0.13.0
+  - pytorch<2.16  # linear-operator still imports torch.jit.script
   - scipy>=1.10.1
   - pandas
   - ipywidgets
